@@ -135,6 +135,42 @@ class Curator:
         self._lock = asyncio.Lock()
         self._pending_cancel: Callable[[], None] | None = None
 
+    def _platform_in_use(self, platform: str) -> bool:
+        """Is an integration still configured or loaded in this house?
+
+        A platform with no config entry may still be a YAML-configured
+        integration, which is loaded; only one that is neither is gone.
+        """
+        return bool(self.hass.config_entries.async_entries(platform)) or (
+            platform in self.hass.config.components
+        )
+
+    @callback
+    def _heal_platform_renames(self) -> bool:
+        """Drop reuse flags raised for an integration rename.
+
+        Records flagged by versions before the rename rule are re-judged
+        against the registry. Only the false memory goes; the statistics are
+        untouched. Returns whether anything changed; the repairs go with it.
+        """
+        registry = er.async_get(self.hass)
+
+        def holder_of(entity_id: str) -> logic.Identity | None:
+            entry = registry.async_get(entity_id)
+            return (entry.domain, entry.platform, entry.unique_id) if entry else None
+
+        healed = logic.renamed_holders(self.removed, holder_of, self._platform_in_use)
+        for entity_id in healed:
+            del self.removed[entity_id]
+            ir.async_delete_issue(self.hass, DOMAIN, REUSED_ISSUE_PREFIX + entity_id)
+        if healed:
+            self._save()
+            _LOGGER.info(
+                "Cleared %d reuse flag(s) caused by an integration rename; no statistics were touched",
+                len(healed),
+            )
+        return bool(healed)
+
     async def async_load(self) -> None:
         data = await self._store.async_load()
         cutoff = time.time() - REMOVAL_KEEP_SECONDS
@@ -147,6 +183,7 @@ class Curator:
             entry.entity_id: entry.device_id
             for entry in er.async_get(self.hass).entities.values()
         }
+        self._heal_platform_renames()
         for entity_id, rec in self.removed.items():
             if rec.get("id_reused"):
                 self.hass.async_create_task(
@@ -254,7 +291,13 @@ class Curator:
                 return
             self._device_of[entity_id] = entry.device_id
             outcome = logic.witness_creation(
-                self.removed, entity_id, entry.domain, entry.platform, entry.unique_id, entry.previous_unique_id
+                self.removed,
+                entity_id,
+                entry.domain,
+                entry.platform,
+                entry.unique_id,
+                entry.previous_unique_id,
+                self._platform_in_use,
             )
             if outcome.kind == "none":
                 return
@@ -460,6 +503,7 @@ class Curator:
         Also retires the reused-id repair for them: once the mixed series is
         cleared by hand there is nothing left to warn about.
         """
+        self._heal_platform_renames()
         if not self.removed:
             return
         instance = get_instance(self.hass)

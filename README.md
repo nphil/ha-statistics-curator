@@ -98,6 +98,9 @@ Repairs with a Fix button that clears the series after one confirmation:
 
 - **Mixed statistics** — the id was reused, so the history belongs to two
   devices and can be attributed to neither.
+  An integration that is renamed (the same device and ids under a new
+  integration name, once the old one is gone) is recognised as the same device
+  and is not flagged.
 - **Orphaned statistics** — nothing provides the id and the removal was never
   witnessed (deleted before this integration existed, or dropped by its own
   integration). Ignore the repair if the device is coming back: the history is

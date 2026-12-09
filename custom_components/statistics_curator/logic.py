@@ -14,7 +14,7 @@ A removal record looks like::
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal, Mapping
+from typing import Any, Callable, Literal, Mapping
 
 Identity = tuple[str, str, str]  # (domain, platform, unique_id)
 Record = dict[str, Any]
@@ -122,6 +122,56 @@ class Creation:
     old_id: str | None = None
 
 
+def is_platform_rename(
+    rec: Record,
+    domain: str,
+    platform: str,
+    unique_id: str,
+    platform_in_use: Callable[[str], bool] | None,
+) -> bool:
+    """Is the entity now holding a recorded id the recorded entity itself?
+
+    True when only the platform differs: same domain, same unique_id, and the
+    recorded platform is gone from the house (``platform_in_use`` says no).
+    That is an integration renamed or replaced by its owner, which re-creates
+    the same device under the same id, not a different thing taking the id.
+    While the old platform is still in use, or when the caller cannot say
+    (``None``), a platform change stays a reuse.
+
+    Only used for the *same* entity_id. A different entity_id with a matching
+    unique_id is not treated as a successor across platforms: unique_ids are
+    only unique within a platform (short ones like ``"1"`` collide), and an
+    id match is what keeps this from merging two unrelated histories.
+    """
+    return (
+        platform_in_use is not None
+        and rec["domain"] == domain
+        and rec["unique_id"] == unique_id
+        and rec["platform"] != platform
+        and not platform_in_use(rec["platform"])
+    )
+
+
+def renamed_holders(
+    records: Records,
+    holder_of: Callable[[str], Identity | None],
+    platform_in_use: Callable[[str], bool],
+) -> list[str]:
+    """Flagged ``id_reused`` records whose id is now held by the same entity.
+
+    Heals flags raised before the rename rule existed. ``holder_of`` returns
+    the (domain, platform, unique_id) now registered under an entity_id.
+    """
+    healed = []
+    for entity_id, rec in records.items():
+        if not rec.get("id_reused"):
+            continue
+        holder = holder_of(entity_id)
+        if holder is not None and is_platform_rename(rec, *holder, platform_in_use):
+            healed.append(entity_id)
+    return healed
+
+
 def witness_creation(
     records: Records,
     entity_id: str,
@@ -129,10 +179,13 @@ def witness_creation(
     platform: str,
     unique_id: str,
     previous_unique_id: str | None,
+    platform_in_use: Callable[[str], bool] | None = None,
 ) -> Creation:
     """Classify a newly created entity against the removal memory.
 
     * ``restored``: same identity, same id — nothing to move; record dropped.
+      Also the same unique_id and id under a new platform when the old
+      platform is no longer in use (see ``is_platform_rename``).
     * ``successor``: same identity, different id — migration candidate; the
       record is kept until the migration succeeds.
     * ``reused``: a different identity took a recorded id — flagged.
@@ -152,6 +205,9 @@ def witness_creation(
                 return Creation("restored", old_id)
             result = Creation("successor", old_id)
         elif old_id == entity_id:
+            if is_platform_rename(rec, domain, platform, unique_id, platform_in_use):
+                del records[old_id]
+                return Creation("restored", old_id)
             rec["id_reused"] = True
             if result.kind == "none":
                 result = Creation("reused", old_id)

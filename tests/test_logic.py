@@ -33,6 +33,7 @@ from logic import (  # noqa: E402
     find_successor,
     plan_migration,
     prunable,
+    renamed_holders,
     summary_footer,
     witness_creation,
     witness_removal,
@@ -95,6 +96,63 @@ def test_a_different_identity_taking_the_old_id_flags_reuse_and_keeps_the_record
     assert outcome.kind == "reused"
     assert records[OLD]["unique_id"] == "probe-1"
     assert records[OLD]["id_reused"] is True
+
+
+def gone(platform):
+    return False
+
+
+def test_integration_rename_is_the_same_entity_when_the_old_platform_is_gone():
+    records = {OLD: removed(platform="openwithings", unique_id="aa:bb_score")}
+    outcome = witness_creation(
+        records, OLD, "sensor", "openthings", "aa:bb_score", None, lambda p: p != "openwithings"
+    )
+    assert outcome.kind == "restored" and outcome.old_id == OLD
+    assert records == {}
+
+
+def test_platform_change_is_reuse_while_the_old_platform_is_still_configured():
+    records = {OLD: removed(platform="openwithings", unique_id="aa:bb_score")}
+    outcome = witness_creation(
+        records, OLD, "sensor", "openthings", "aa:bb_score", None, lambda p: True
+    )
+    assert outcome.kind == "reused"
+    assert records[OLD]["id_reused"] is True
+
+
+def test_platform_change_is_reuse_when_nobody_can_say_whether_the_old_platform_is_gone():
+    records = {OLD: removed(platform="openwithings", unique_id="aa:bb_score")}
+    assert witness_creation(records, OLD, "sensor", "openthings", "aa:bb_score", None).kind == "reused"
+
+
+def test_platform_change_with_a_different_unique_id_is_reuse_even_if_the_old_platform_is_gone():
+    records = {OLD: removed(platform="openwithings", unique_id="aa:bb_score")}
+    outcome = witness_creation(records, OLD, "sensor", "openthings", "cc:dd_score", None, gone)
+    assert outcome.kind == "reused"
+    assert records[OLD]["id_reused"] is True
+
+
+def test_platform_change_under_a_new_id_is_not_a_successor_even_if_the_old_platform_is_gone():
+    records = {OLD: removed(platform="openwithings", unique_id="aa:bb_score")}
+    assert witness_creation(records, NEW, "sensor", "openthings", "aa:bb_score", None, gone).kind == "none"
+    assert OLD in records
+
+
+def test_heal_drops_only_flagged_records_held_by_their_renamed_self():
+    records = {
+        "sensor.a": removed(platform="openwithings", unique_id="u1", id_reused=True),
+        "sensor.b": removed(platform="openwithings", unique_id="u2", id_reused=True),
+        "sensor.c": removed(platform="mqtt", unique_id="u3", id_reused=True),
+        "sensor.d": removed(platform="openwithings", unique_id="u4"),
+    }
+    holders = {
+        "sensor.a": ("sensor", "openthings", "u1"),  # renamed
+        "sensor.b": ("sensor", "openthings", "other"),  # a genuine different entity
+        "sensor.c": ("sensor", "zha", "u3"),  # old platform still in use
+        "sensor.d": ("sensor", "openthings", "u4"),  # not flagged
+    }
+    in_use = lambda p: p == "mqtt"  # noqa: E731
+    assert renamed_holders(records, holders.get, in_use) == ["sensor.a"]
 
 
 def test_reuser_leaving_does_not_overwrite_the_original_record():
